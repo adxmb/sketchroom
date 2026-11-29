@@ -36,10 +36,9 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
     bad_message: "The message is not valid",
     room_not_found: "That room does not exist",
     room_full: "That room is full",
-    name_taken: "That name is in use in this room",
-    name_reserved:
-        "That name belongs to an account. Pick another name or log in",
-    name_required: "Pick a name to join",
+    name_taken: "Name currently in use, please choose another",
+    name_reserved: "Name currently in use, please choose another",
+    name_required: "Name required to join",
     already_joined: "You are already in a room",
     not_in_room: "Join a room first",
     not_host: "Only the host can start the game",
@@ -47,6 +46,7 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
     game_running: "A game is already running",
     not_drawer: "You cannot draw now",
     wrong_mode: "This room does not work that way",
+    team_empty: "Each team needs at least one player",
     canvas_limit: "The drawing is too big",
     server_error: "The server had a problem. Try again",
     rate_limited: "You send messages too fast",
@@ -152,6 +152,12 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
             if (playerId !== expectId && socket.readyState === socket.OPEN)
                 socket.send(text);
         }
+    }
+
+    /** A new turn of a teams game starts with an empty board. Tell the players */
+    function sendBoardResets() {
+        for (const code of rooms.takeBoardResets())
+            deliver(code, "all", { type: "board", strokes: [] });
     }
 
     // Game timers. Rooms that changed get a new state. Games that ended are saved
@@ -270,6 +276,26 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                                 ? "not_in_room"
                                 : result.error,
                         );
+                    broadcast(code);
+                    return sendBoardResets();
+                }
+
+                if (
+                    message.type === "pick_team" ||
+                    message.type === "shuffle_teams"
+                ) {
+                    if (!joined) return fail("not_in_room");
+                    const { code, playerId } = joined;
+                    const result =
+                        message.type === "pick_team"
+                            ? rooms.pickTeam(code, playerId, message.team)
+                            : rooms.shuffleTeams(code, playerId);
+                    if (!result.ok)
+                        return fail(
+                            result.error === "room_not_found"
+                                ? "not_in_room"
+                                : result.error,
+                        );
                     return broadcast(code);
                 }
 
@@ -307,8 +333,9 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                     if (!joined) return fail("not_in_room");
                     // Cursors are for shared boards only. A fast sender loses some of them. That is fine
                     const now = Date.now();
+                    // In a teams room, only the drawing team has a cursor
                     if (
-                        !rooms.hasSharedBoard(joined.code) ||
+                        !rooms.canUseBoard(joined.code, joined.playerId) ||
                         now - lastCursorAt < CURSOR_MIN_MS
                     )
                         return;
@@ -347,7 +374,7 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                             message.type === "undo_stroke"
                                 ? rooms.boardUndo(code, playerId)
                                 : rooms.boardClear(code, playerId);
-                        if (!changed) return fail("not_in_room");
+                        if (!changed) return fail("not_drawer");
                         // Everyone gets the whole board, also the player who did it
                         return deliver(code, "all", {
                             type: "board",

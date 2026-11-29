@@ -5,6 +5,7 @@ import {
     MAX_PLAYERS,
     ROOM_CODE_ALPHABET,
     PLAYER_COLOURS,
+    TEAMS,
     type ChatMessage,
     type GameView,
     type Mode,
@@ -12,17 +13,21 @@ import {
     type RoomView,
     type Stroke,
     type StrokeChunk,
+    type Team,
     type OwnedStroke,
 } from "../protocol.js";
 import {
     buildOrder,
+    buildTeamOrder,
     drawerScore,
+    drawingTeamScore,
     guesserScore,
     isCloseGuess,
     isCorrectGuess,
     maskWord,
     nextTurn,
     rankPlayers,
+    splitTeams,
 } from "./rules.js";
 import { fa } from "zod/locales";
 
@@ -34,10 +39,12 @@ export interface Player {
     owner: string | null;
     connected: boolean;
     colour: number;
+    team?: Team;
     disconnectedAt: number | null;
 }
 
 interface Game {
+    kind: "solo" | "teams";
     order: string[];
     words: string[];
     turn: number;
@@ -86,7 +93,8 @@ export type StartError =
     | "wrong_mode"
     | "not_host"
     | "game_running"
-    | "not_enough_players";
+    | "not_enough_players"
+    | "team_empty";
 export type JoinError = "room_not_found" | "room_full" | "name_taken";
 export type JoinResult =
     | { ok: true; player: Player; room: RoomView; resumed: boolean }
@@ -106,6 +114,7 @@ export interface RoomManagerOptions {
     reconnectMs?: number;
     now?: () => number;
     makeCode?: () => string;
+    random?: () => number;
 }
 
 function randomCode(): string {
@@ -132,6 +141,8 @@ export class RoomManager {
     private reconnectMs: number;
     private now: () => number;
     private makeCode: () => string;
+    private random: () => number;
+    private boardResets = new Set<string>();
 
     constructor(opts: RoomManagerOptions = {}) {
         this.maxRooms = opts.maxRooms ?? 200;
@@ -145,6 +156,7 @@ export class RoomManager {
         this.reconnectMs = opts.reconnectMs ?? 30_000;
         this.now = opts.now ?? Date.now;
         this.makeCode = opts.makeCode ?? randomCode;
+        this.random = opts.random ?? Math.random;
     }
 
     get size(): number {
@@ -215,6 +227,7 @@ export class RoomManager {
             colour: this.freeColour(room),
             disconnectedAt: null,
         };
+        if (room.mode === "teams") player.team = this.smallerTeam(room);
         room.players.set(player.id, player);
         room.hostId ??= player.id;
         room.everJoined = true;
@@ -231,8 +244,14 @@ export class RoomManager {
         player.disconnectedAt = this.now();
         const game = room.game;
         // The guessers who are still here may all have the word already
-        if (game && game.phase === "drawing" && this.allGuessed(room, game))
+        if (
+            game &&
+            game.kind === "solo" &&
+            game.phase === "drawing" &&
+            this.allGuessed(room, game)
+        )
             this.endTurn(room, game, true);
+
         return this.toView(room);
     }
 
@@ -257,9 +276,11 @@ export class RoomManager {
     startError(code: string, playerId: string): StartError | null {
         const room = this.rooms.get(code);
         if (!room) return "room_not_found";
-        if (room.mode !== "compete") return "wrong_mode";
+        if (room.mode === "collab") return "wrong_mode";
         if (room.hostId !== playerId) return "not_host";
         if (room.game) return "game_running";
+        if (room.mode === "teams")
+            return this.teamsReady(room) ? null : "team_empty";
         if (room.players.size < this.minPlayers) return "not_enough_players";
         return null;
     }
@@ -272,6 +293,32 @@ export class RoomManager {
         const error = this.startError(code, playerId);
         if (error) return { ok: false, error };
         const room = this.rooms.get(code)!;
+        if (room.mode === "teams") {
+            const teamOrder = buildTeamOrder(this.rounds).slice(
+                0,
+                words.length,
+            );
+            if (teamOrder.length === 0)
+                return { ok: false, error: "not_enough_players" };
+            room.lastResults = null;
+            room.board = [];
+            this.boardResets.add(code);
+            room.game = {
+                kind: "teams",
+                order: teamOrder,
+                words,
+                turn: 0,
+                phase: "drawing",
+                endsAt: this.now() + this.drawMs,
+                strokes: [],
+                scores: new Map([
+                    ["A", 0],
+                    ["B", 0],
+                ]),
+                guessed: new Set(),
+            };
+            return { ok: true };
+        }
         const order = buildOrder([...room.players.keys()], this.rounds).slice(
             0,
             words.length,
@@ -280,6 +327,7 @@ export class RoomManager {
             return { ok: false, error: "not_enough_players" };
         room.lastResults = null;
         room.game = {
+            kind: "solo",
             order,
             words,
             turn: 0,
@@ -316,7 +364,7 @@ export class RoomManager {
                 const next = nextTurn(
                     game.order,
                     game.turn,
-                    new Set(room.players.keys()),
+                    this.presentIds(room, game),
                 );
                 if (next === null) {
                     this.finishGame(room, game);
@@ -326,11 +374,25 @@ export class RoomManager {
                     game.guessed = new Set();
                     game.phase = "drawing";
                     game.endsAt = now + this.drawMs;
+                    if (game.kind === "teams") {
+                        // A new word starts with an empty board
+                        room.board = [];
+                        this.boardResets.add(room.code);
+                    }
                 }
             }
             changed.add(room.code);
         }
         return [...changed];
+    }
+
+    /** The teams rooms where the board was emptied since the last call. The caller sends the empty board */
+    takeBoardResets(): string[] {
+        const codes = [...this.boardResets].filter((code) =>
+            this.rooms.has(code),
+        );
+        this.boardResets.clear();
+        return codes;
     }
 
     /** Games that ended since the last call. The caller saves them */
@@ -352,6 +414,10 @@ export class RoomManager {
         if (!room || !player) return null;
         const game = room.game;
         const base = { playerId, name: player.name };
+
+        if (game && game.kind === "teams" && game.phase === "drawing") {
+            return this.teamChat(room, game, player, text);
+        }
 
         if (!game || game.phase !== "drawing") {
             const message: ChatMessage = {
@@ -417,6 +483,73 @@ export class RoomManager {
         return { deliveries, stateChanged: false };
     }
 
+    /**
+     * A chat message in the drawing phase of a teams game. The drawing team talks in private,
+     * because it knows the word. A message from the other team is a guess. The first right guess ends the turn.
+     */
+    private teamChat(
+        room: Room,
+        game: Game,
+        player: Player,
+        text: string,
+    ): { deliveries: ChatDelivery[]; stateChanged: boolean } {
+        const drawingTeam = game.order[game.turn] as Team;
+        const word = game.words[game.turn]!;
+        const base = { playerId: player.id, name: player.name };
+
+        if (player.team === drawingTeam) {
+            const to = [...room.players.values()]
+                .filter((p) => p.team === drawingTeam)
+                .map((p) => p.id);
+            const message: ChatMessage = {
+                ...base,
+                kind: "chat",
+                text,
+                knowsWord: true,
+            };
+            return { deliveries: [{ to, message }], stateChanged: false };
+        }
+
+        if (player.team && isCorrectGuess(text, word)) {
+            const points = guesserScore(
+                Math.max(0, game.endsAt - this.now()),
+                this.drawMs,
+            );
+            game.scores.set(
+                player.team,
+                (game.scores.get(player.team) ?? 0) + points,
+            );
+            game.scores.set(
+                drawingTeam,
+                (game.scores.get(drawingTeam) ?? 0) + drawingTeamScore(points),
+            );
+            game.guessed.add(player.id);
+            this.endTurn(room, game, false);
+            // The text is not sent, so the word stays secret
+            const message: ChatMessage = {
+                ...base,
+                kind: "guessed",
+                text: "",
+                knowsWord: false,
+            };
+            return { deliveries: [{ to: "all", message }], stateChanged: true };
+        }
+
+        const deliveries: ChatDelivery[] = [
+            {
+                to: "all",
+                message: { ...base, kind: "chat", text, knowsWord: false },
+            },
+        ];
+        if (isCloseGuess(text, word)) {
+            deliveries.push({
+                to: [player.id],
+                message: { ...base, kind: "close", text: "", knowsWord: false },
+            });
+        }
+        return { deliveries, stateChanged: false };
+    }
+
     /** True if every player except the drawer found the word */
     private allGuessed(room: Room, game: Game): boolean {
         const drawerId = game.order[game.turn];
@@ -431,6 +564,12 @@ export class RoomManager {
 
     /** End the time to draw. The drawer gets points for the guessers, except when the drawer left */
     private endTurn(room: Room, game: Game, awardDrawer: boolean) {
+        if (game.kind === "teams") {
+            // The points of a team turn are given when the guess is right. A turn that ends by the clock gives none
+            game.phase = "reveal";
+            game.endsAt = this.now() + this.revealMs;
+            return;
+        }
         const drawerId = game.order[game.turn]!;
         if (awardDrawer && room.players.has(drawerId)) {
             const guessers = room.players.size - 1;
@@ -449,6 +588,39 @@ export class RoomManager {
 
     /** The last turn is over. Keep the results for the end screen and for the database */
     private finishGame(room: Room, game: Game) {
+        if (game.kind === "teams") {
+            // Team games are not saved. The scores of accounts are for compete games
+            const teams = TEAMS.map((team) => {
+                const score = game.scores.get(team) ?? 0;
+                const players = [...room.players.values()]
+                    .filter((p) => p.team === team)
+                    .map((p) => p.name);
+                return { team, score, players };
+            }).map((t, _i, all) => ({
+                ...t,
+                rank: 1 + all.filter((o) => o.score > t.score).length,
+            }));
+            const players = [...room.players.values()]
+                .map((p) => {
+                    const t = teams.find((x) => x.team === p.team)!;
+                    return {
+                        name: p.name,
+                        score: t.score,
+                        rank: t.rank,
+                        isGuest: p.userId === null,
+                    };
+                })
+                .sort(
+                    (a, b) =>
+                        a.rank - b.rank ||
+                        a.name
+                            .toLowerCase()
+                            .localeCompare(b.name.toLowerCase()),
+                );
+            room.lastResults = { players, teams };
+            room.game = null;
+            return;
+        }
         const ranked = rankPlayers(
             [...room.players.values()].map((p) => ({
                 name: p.name,
@@ -479,8 +651,10 @@ export class RoomManager {
 
     private gameForDrawer(code: string, playerId: string): Game | null {
         const game = this.rooms.get(code)?.game;
+        // A teams game has no single drawer. The team draws on the shared board
         if (
             !game ||
+            game.kind === "teams" ||
             game.phase !== "drawing" ||
             game.order[game.turn] !== playerId
         )
@@ -518,7 +692,30 @@ export class RoomManager {
     }
 
     hasSharedBoard(code: string): boolean {
-        return this.rooms.get(code)?.mode === "collab";
+        const mode = this.rooms.get(code)?.mode;
+        return mode === "collab" || mode === "teams";
+    }
+
+    /**
+     * True if this player can draw on the shared board now. In a collab room every player can.
+     * In a teams room only the drawing team can, and only while the time to draw runs.
+     */
+    canUseBoard(code: string, playerId: string): boolean {
+        const room = this.rooms.get(code);
+        return room ? this.canUseBoardIn(room, playerId) : false;
+    }
+
+    private canUseBoardIn(room: Room, playerId: string): boolean {
+        const player = room.players.get(playerId);
+        if (!player) return false;
+        if (room.mode === "collab") return true;
+        const game = room.game;
+        return (
+            room.mode === "teams" &&
+            !!game &&
+            game.phase === "drawing" &&
+            player.team === game.order[game.turn]
+        );
     }
 
     boardDraw(
@@ -527,11 +724,20 @@ export class RoomManager {
         chunk: StrokeChunk,
     ):
         | { ok: true; chunk: StrokeChunk }
-        | { ok: false; error: "wrong_mode" | "not_in_room" | "canvas_limit" } {
+        | {
+              ok: false;
+              error:
+                  | "wrong_mode"
+                  | "not_in_room"
+                  | "not_drawer"
+                  | "canvas_limit";
+          } {
         const room = this.rooms.get(code);
         if (!room || !room.players.has(playerId))
             return { ok: false, error: "not_in_room" };
-        if (room.mode !== "collab") return { ok: false, error: "wrong_mode" };
+        if (room.mode === "compete") return { ok: false, error: "wrong_mode" };
+        if (!this.canUseBoardIn(room, playerId))
+            return { ok: false, error: "not_drawer" };
         const result = applyOwned(room.board, playerId, chunk);
         if (!result) return { ok: false, error: "canvas_limit" };
         room.board = result.strokes;
@@ -540,22 +746,99 @@ export class RoomManager {
 
     boardUndo(code: string, playerId: string): boolean {
         const room = this.rooms.get(code);
-        if (!room || room.mode !== "collab" || !room.players.has(playerId))
-            return false;
+        if (!room || !this.canUseBoardIn(room, playerId)) return false;
         room.board = undoOwned(room.board, playerId);
         return true;
     }
 
     boardClear(code: string, playerId: string): boolean {
         const room = this.rooms.get(code);
-        if (!room || room.mode !== "collab" || !room.players.has(playerId))
-            return false;
+        if (!room || !this.canUseBoardIn(room, playerId)) return false;
         room.board = clearOwned(room.board, playerId);
         return true;
     }
 
     board(code: string): OwnedStroke[] {
         return this.rooms.get(code)?.board ?? [];
+    }
+
+    /** Go to a team. Only in the lobby of a teams room */
+    pickTeam(
+        code: string,
+        playerId: string,
+        team: Team,
+    ):
+        | { ok: true }
+        | {
+              ok: false;
+              error:
+                  | "room_not_found"
+                  | "not_in_room"
+                  | "wrong_mode"
+                  | "game_running";
+          } {
+        const room = this.rooms.get(code);
+        if (!room) return { ok: false, error: "room_not_found" };
+        const player = room.players.get(playerId);
+        if (!player) return { ok: false, error: "not_in_room" };
+        if (room.mode !== "teams") return { ok: false, error: "wrong_mode" };
+        if (room.game) return { ok: false, error: "game_running" };
+        player.team = team;
+        return { ok: true };
+    }
+
+    /** Put all players in random teams of the same size. Only the host, in the lobby */
+    shuffleTeams(
+        code: string,
+        playerId: string,
+    ):
+        | { ok: true }
+        | {
+              ok: false;
+              error:
+                  | "room_not_found"
+                  | "not_in_room"
+                  | "wrong_mode"
+                  | "not_host"
+                  | "game_running";
+          } {
+        const room = this.rooms.get(code);
+        if (!room) return { ok: false, error: "room_not_found" };
+        if (!room.players.has(playerId))
+            return { ok: false, error: "not_in_room" };
+        if (room.mode !== "teams") return { ok: false, error: "wrong_mode" };
+        if (room.hostId !== playerId) return { ok: false, error: "not_host" };
+        if (room.game) return { ok: false, error: "game_running" };
+        const split = splitTeams([...room.players.keys()], this.random);
+        for (const team of TEAMS)
+            for (const id of split[team]) room.players.get(id)!.team = team;
+        return { ok: true };
+    }
+
+    private teamCounts(room: Room): Record<Team, number> {
+        const counts: Record<Team, number> = { A: 0, B: 0 };
+        for (const p of room.players.values()) if (p.team) counts[p.team]++;
+        return counts;
+    }
+
+    /** The team with fewer players. A if both have the same number */
+    private smallerTeam(room: Room): Team {
+        const counts = this.teamCounts(room);
+        return counts.B < counts.A ? "B" : "A";
+    }
+
+    /** True if each team has at least one player */
+    private teamsReady(room: Room): boolean {
+        const counts = this.teamCounts(room);
+        return counts.A > 0 && counts.B > 0;
+    }
+
+    /** The drawers that can still take a turn: the players, or in a teams game the teams that have players */
+    private presentIds(room: Room, game: Game): ReadonlySet<string> {
+        if (game.kind === "solo") return new Set(room.players.keys());
+        return new Set(
+            [...room.players.values()].flatMap((p) => (p.team ? [p.team] : [])),
+        );
     }
 
     private freeColour(room: Room): number {
@@ -594,6 +877,14 @@ export class RoomManager {
         if (!game) return;
         game.scores.delete(playerId);
         game.guessed.delete(playerId);
+        if (game.kind === "teams") {
+            // A team without players cannot play. The game does not count
+            if (!this.teamsReady(room)) {
+                room.game = null;
+                room.lastResults = null;
+            }
+            return;
+        }
         if (room.players.size < this.minPlayers) {
             // Not enough players to go on. The game does not count
             room.game = null;
@@ -609,8 +900,29 @@ export class RoomManager {
         }
     }
 
-    private gameView(game: Game, viewerId: string | null): GameView {
+    private gameView(
+        room: Room,
+        game: Game,
+        viewerId: string | null,
+    ): GameView {
         const word = game.words[game.turn]!;
+        if (game.kind === "teams") {
+            const drawingTeam = game.order[game.turn] as Team;
+            const viewer = viewerId ? room.players.get(viewerId) : undefined;
+            // The server decides who can see the word. The drawing team can, and everyone in the reveal
+            const canSee =
+                game.phase === "reveal" || viewer?.team === drawingTeam;
+            return {
+                phase: game.phase,
+                turn: game.turn + 1,
+                totalTurns: game.order.length,
+                drawerId: null,
+                drawingTeam,
+                hint: maskWord(word),
+                word: canSee ? word : null,
+                msLeft: Math.max(0, game.endsAt - this.now()),
+            };
+        }
         const drawerId = game.order[game.turn]!;
         const canSee = game.phase === "reveal" || viewerId === drawerId;
         return {
@@ -633,13 +945,25 @@ export class RoomManager {
                 name: p.name,
                 isGuest: p.userId === null,
                 isHost: p.id === room.hostId,
-                score: room.game?.scores.get(p.id) ?? 0,
+                score:
+                    room.game?.scores.get(
+                        room.game.kind === "teams" ? (p.team ?? "") : p.id,
+                    ) ?? 0,
                 guessed: room.game?.guessed.has(p.id) ?? false,
                 connected: p.connected,
                 colour: p.colour,
+                ...(room.mode === "teams" && p.team ? { team: p.team } : {}),
             })),
-            game: room.game ? this.gameView(room.game, viewerId) : null,
+            game: room.game ? this.gameView(room, room.game, viewerId) : null,
             results: room.lastResults,
+            ...(room.game?.kind === "teams"
+                ? {
+                      teamScores: {
+                          A: room.game.scores.get("A") ?? 0,
+                          B: room.game.scores.get("B") ?? 0,
+                      },
+                  }
+                : {}),
         };
     }
 }

@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
     buildOrder,
+    buildTeamOrder,
     maskWord,
     nextTurn,
     drawerScore,
+    drawingTeamScore,
     guesserScore,
     isCloseGuess,
     isCorrectGuess,
     rankPlayers,
+    splitTeams,
 } from "../src/game/rules.js";
 
 describe("buildOrder", () => {
@@ -114,5 +117,62 @@ describe("rankPlayers", () => {
             ["cat", 3],
             ["dan", 4],
         ]);
+    });
+});
+
+describe("team rules", () => {
+    it("makes the teams draw in turns, A first", () => {
+        expect(buildTeamOrder(2)).toEqual(["A", "B", "A", "B"]);
+        expect(buildTeamOrder(1)).toEqual(["A", "B"]);
+        expect(buildTeamOrder(0)).toEqual([]);
+    });
+
+    it("gives the drawing team half of the points of the guessing team", () => {
+        expect(drawingTeamScore(500)).toBe(250);
+        expect(drawingTeamScore(100)).toBe(50);
+        expect(drawingTeamScore(101)).toBe(51);
+        expect(drawingTeamScore(0)).toBe(0);
+    });
+
+    describe("splitTeams", () => {
+        const ids = ["a", "b", "c", "d", "e"];
+
+        it("uses each player once, in one team", () => {
+            const split = splitTeams(ids, Math.random);
+            expect([...split.A, ...split.B].sort()).toEqual([...ids].sort());
+        });
+
+        it("makes teams of the same size, and A gets the extra player", () => {
+            expect(splitTeams(ids, Math.random).A).toHaveLength(3);
+            expect(splitTeams(ids, Math.random).B).toHaveLength(2);
+            expect(
+                splitTeams(["a", "b", "c", "d"], Math.random).A,
+            ).toHaveLength(2);
+            expect(splitTeams(["a", "b"], Math.random).B).toHaveLength(1);
+        });
+
+        it("gives the same result for the same random numbers", () => {
+            const numbers = () => {
+                let i = 0;
+                const list = [0.1, 0.9, 0.5, 0.3];
+                return () => list[i++ % list.length]!;
+            };
+            expect(splitTeams(ids, numbers())).toEqual(
+                splitTeams(ids, numbers()),
+            );
+        });
+
+        it("does not change the list that it gets", () => {
+            const copy = [...ids];
+            splitTeams(copy, Math.random);
+            expect(copy).toEqual(ids);
+        });
+
+        it("works with the highest random number and with none", () => {
+            expect(splitTeams(ids, () => 0.999999).A).toHaveLength(3);
+            expect(splitTeams(ids, () => 0).A).toHaveLength(3);
+            expect(splitTeams(["a"], Math.random)).toEqual({ A: ["a"], B: [] });
+            expect(splitTeams([], Math.random)).toEqual({ A: [], B: [] });
+        });
     });
 });

@@ -35,6 +35,11 @@ export const chatTextSchema = z
 export const modeSchema = z.enum(["compete", "teams", "collab"]);
 export type Mode = z.infer<typeof modeSchema>;
 
+/** The two teams of a teams room */
+export const TEAMS = ["A", "B"] as const;
+export const teamSchema = z.enum(TEAMS);
+export type Team = z.infer<typeof teamSchema>;
+
 export const createRoomSchema = z.object({ mode: modeSchema });
 
 // ------- Drawing --------
@@ -112,6 +117,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     }),
     z.object({ type: z.literal("leave_room") }),
     z.object({ type: z.literal("start_game") }),
+    z.object({ type: z.literal("pick_team"), team: teamSchema }),
+    z.object({ type: z.literal("shuffle_teams") }),
     z.object({ type: z.literal("draw"), stroke: strokeChunkSchema }),
     z.object({ type: z.literal("undo_stroke") }),
     z.object({ type: z.literal("clear_canvas") }),
@@ -135,6 +142,7 @@ export interface PlayerView {
     guessed: boolean;
     connected: boolean;
     colour: number;
+    team?: Team;
 }
 
 export interface ChatMessage {
@@ -147,13 +155,15 @@ export interface ChatMessage {
 
 export interface ResultsView {
     players: { name: string; score: number; rank: number; isGuest: boolean }[];
+    teams?: { team: Team; score: number; rank: number; players: string[] }[];
 }
 
 export interface GameView {
     phase: "drawing" | "reveal";
     turn: number;
     totalTurns: number;
-    drawerId: string;
+    drawerId: string | null;
+    drawingTeam?: Team;
     hint: string;
     word: string | null;
     msLeft: number;
@@ -166,6 +176,7 @@ export interface RoomView {
     // Null while in lobby
     game: GameView | null;
     results: ResultsView | null;
+    teamScores?: Record<Team, number>;
 }
 
 export type ErrorCode =
@@ -182,6 +193,7 @@ export type ErrorCode =
     | "game_running"
     | "not_drawer"
     | "wrong_mode"
+    | "team_empty"
     | "canvas_limit"
     | "server_error"
     | "rate_limited";
