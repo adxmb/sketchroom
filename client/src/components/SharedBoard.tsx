@@ -32,6 +32,7 @@ const COLOR_NAMES = [
 const SIZE_NAMES = ["Thin", "Medium", "Thick"];
 /** The player sends new points, and the place of the pointer, this often */
 const SEND_EVERY_MS = 50;
+const CURSOR_EVERY_MS = 100;
 
 interface Props {
     /** The file name for exports, without the type. For example "sketchroom-ABCDE" */
@@ -146,7 +147,7 @@ export function SharedBoard(props: Props) {
         const point = pointOf(e);
         // Tell the others where the pointer is, also when the player does not draw
         const now = Date.now();
-        if (now - lastCursorAt.current >= SEND_EVERY_MS) {
+        if (now - lastCursorAt.current >= CURSOR_EVERY_MS) {
             lastCursorAt.current = now;
             latest.current.onCursor(point[0], point[1]);
         }

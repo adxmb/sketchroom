@@ -61,7 +61,7 @@ export async function buildApp(opts: AppOptions) {
         db: opts.db,
         rooms: opts.rooms ?? new RoomManager(),
         allowedOrigins: opts.allowedOrigins ?? [],
-        messagesPerSecond: opts.messagesPerSecond ?? 30,
+        messagesPerSecond: opts.messagesPerSecond ?? 120,
         createRoomLimit: opts.createRoomLimit ?? 20,
         tickMs: opts.tickMs ?? 500,
         maxConnectionsPerIp: opts.maxConnectionsPerIp ?? 20,

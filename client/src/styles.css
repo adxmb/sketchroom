@@ -619,3 +619,23 @@ a:focus-visible {
 .team .player-name {
     white-space: nowrap;
 }
+
+/* A notice or an error in the room floats over the page. It must not move the board */
+.toast {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    margin: 0;
+    max-width: min(92vw, 480px);
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow);
+    pointer-events: none;
+}
+.error.toast {
+    border-color: var(--danger);
+}

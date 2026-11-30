@@ -164,13 +164,13 @@ function Lobby({
             </header>
 
             {state.status === "reconnecting" && (
-                <p className="notice" role="status">
+                <p className="notice toast" role="status">
                     The connection was lost. Trying to connect again...
                 </p>
             )}
 
             {state.error && (
-                <p className="error" role="alert">
+                <p className="error toast" role="alert">
                     {state.error}
                 </p>
             )}
