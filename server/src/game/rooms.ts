@@ -29,7 +29,6 @@ import {
     rankPlayers,
     splitTeams,
 } from "./rules.js";
-import { fa } from "zod/locales";
 
 export interface Player {
     id: string;

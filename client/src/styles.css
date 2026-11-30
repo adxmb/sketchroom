@@ -537,3 +537,85 @@ a:focus-visible {
 .mode-btn:focus-visible + .mode-tip {
     display: block;
 }
+
+/* Teams */
+:root {
+    --team-a: #2563eb;
+    --team-b: #d97706;
+}
+.teams {
+    display: grid;
+    gap: 12px;
+}
+@media (min-width: 560px) {
+    .teams {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+.team {
+    border: 2px solid var(--line);
+    border-radius: 14px;
+    padding: 12px;
+    display: grid;
+    gap: 8px;
+    align-content: start;
+}
+.team h3 {
+    margin: 0;
+    font-size: 1rem;
+}
+.team.team-A {
+    border-color: color-mix(in srgb, var(--team-a) 55%, transparent);
+}
+.team.team-B {
+    border-color: color-mix(in srgb, var(--team-b) 55%, transparent);
+}
+.team.mine.team-A {
+    border-color: var(--team-a);
+}
+.team.mine.team-B {
+    border-color: var(--team-b);
+}
+.shuffle {
+    margin-top: 12px;
+}
+.team-scores {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 8px 0 12px;
+}
+.team-score {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 2px solid var(--line);
+}
+.team-score strong {
+    font-size: 1.25rem;
+    margin-left: auto;
+}
+.team-score.team-A.drawing {
+    border-color: var(--team-a);
+}
+.team-score.team-B.drawing {
+    border-color: var(--team-b);
+}
+.badge.team-A {
+    background: var(--team-a);
+    color: #ffffff;
+}
+.badge.team-B {
+    background: var(--team-b);
+    color: #ffffff;
+}
+.team .players li {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+.team .player-name {
+    white-space: nowrap;
+}

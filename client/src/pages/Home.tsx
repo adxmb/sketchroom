@@ -104,19 +104,19 @@ const MODES: { mode: Mode; title: string; text: string; ready: boolean }[] = [
     {
         mode: "compete",
         title: "Compete",
-        text: "One player draws a secret word. The others guess it.",
+        text: "One player draws a secret word. The others guess it",
         ready: true,
     },
     {
         mode: "teams",
         title: "Teams",
-        text: "Two teams. One team draws together. The other team guesses. Coming soon.",
-        ready: false,
+        text: "Two teams. One team draws together. The other team guesses",
+        ready: true,
     },
     {
         mode: "collab",
         title: "Collab",
-        text: "A shared whiteboard for 2 to 8 players. No score, no word.",
+        text: "A shared whiteboard for 2 to 8 players. No score, no word, just chill",
         ready: true,
     },
 ];

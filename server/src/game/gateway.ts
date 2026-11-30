@@ -163,6 +163,7 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
     // Game timers. Rooms that changed get a new state. Games that ended are saved
     const ticker = setInterval(() => {
         for (const code of rooms.tick()) broadcast(code);
+        sendBoardResets();
         for (const game of rooms.takeFinished()) {
             saveGame(db, game).catch((err) => app.log.error(err));
         }

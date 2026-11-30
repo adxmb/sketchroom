@@ -47,6 +47,7 @@ interface Props {
     onCursor: (x: number, y: number) => void;
     onUndo: () => void;
     onClear: () => void;
+    readOnly?: boolean;
 }
 
 /** The stroke that this player is making now */
@@ -62,7 +63,14 @@ interface LiveStroke {
 
 /** The board of a collab room. All players draw on it at the same time */
 export function SharedBoard(props: Props) {
-    const { strokes, myId, players, cursors, fileName } = props;
+    const {
+        strokes,
+        myId,
+        players,
+        cursors,
+        fileName,
+        readOnly = false,
+    } = props;
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [colour, setColour] = useState(0);
     const [size, setSize] = useState(1);
@@ -179,15 +187,15 @@ export function SharedBoard(props: Props) {
             <div className="board-stage">
                 <canvas
                     ref={canvasRef}
-                    className="board-canvas drawable"
+                    className={`board-canvas${readOnly ? "" : " drawable"}`}
                     width={CANVAS_WIDTH * SCALE}
                     height={CANVAS_HEIGHT * SCALE}
                     role="img"
                     aria-label="Shared drawing board"
-                    onPointerDown={onDown}
-                    onPointerMove={onMove}
-                    onPointerUp={onUp}
-                    onPointerCancel={onUp}
+                    onPointerDown={readOnly ? undefined : onDown}
+                    onPointerMove={readOnly ? undefined : onMove}
+                    onPointerUp={readOnly ? undefined : onUp}
+                    onPointerCancel={readOnly ? undefined : onUp}
                 />
                 {others.map((p) => {
                     const c = cursors[p.id]!;
@@ -213,80 +221,87 @@ export function SharedBoard(props: Props) {
                     );
                 })}
             </div>
-            <div className="tools">
-                <div className="tool-group" role="group" aria-label="Color">
-                    {PALETTE.map((c, i) => (
-                        <button
-                            key={c}
-                            type="button"
-                            className={`swatch${colour === i ? " on" : ""}`}
-                            style={{ background: c }}
-                            aria-label={COLOR_NAMES[i]}
-                            aria-pressed={colour === i}
-                            onClick={() => setColour(i)}
-                        />
-                    ))}
-                </div>
-                <div
-                    className="tool-group"
-                    role="group"
-                    aria-label="Brush size"
-                >
-                    {BRUSH_SIZES.map((w, i) => (
-                        <button
-                            key={w}
-                            type="button"
-                            className={`size${size === i ? " on" : ""}`}
-                            aria-label={SIZE_NAMES[i]}
-                            aria-pressed={size === i}
-                            onClick={() => setSize(i)}
-                        >
-                            <span
-                                style={{ width: w / 2 + 4, height: w / 2 + 4 }}
+            {!readOnly && (
+                <div className="tools">
+                    <div className="tool-group" role="group" aria-label="Color">
+                        {PALETTE.map((c, i) => (
+                            <button
+                                key={c}
+                                type="button"
+                                className={`swatch${colour === i ? " on" : ""}`}
+                                style={{ background: c }}
+                                aria-label={COLOR_NAMES[i]}
+                                aria-pressed={colour === i}
+                                onClick={() => setColour(i)}
                             />
+                        ))}
+                    </div>
+                    <div
+                        className="tool-group"
+                        role="group"
+                        aria-label="Brush size"
+                    >
+                        {BRUSH_SIZES.map((w, i) => (
+                            <button
+                                key={w}
+                                type="button"
+                                className={`size${size === i ? " on" : ""}`}
+                                aria-label={SIZE_NAMES[i]}
+                                aria-pressed={size === i}
+                                onClick={() => setSize(i)}
+                            >
+                                <span
+                                    style={{
+                                        width: w / 2 + 4,
+                                        height: w / 2 + 4,
+                                    }}
+                                />
+                            </button>
+                        ))}
+                    </div>
+                    <div className="tool-group">
+                        <button
+                            type="button"
+                            className="btn small"
+                            onClick={props.onUndo}
+                            disabled={mine.length === 0}
+                        >
+                            Undo
                         </button>
-                    ))}
+                        <button
+                            type="button"
+                            className="btn small"
+                            title="Removes only your own strokes"
+                            onClick={props.onClear}
+                            disabled={mine.length === 0}
+                        >
+                            Clear mine
+                        </button>
+                    </div>
+                    <div className="tool-group">
+                        <button
+                            type="button"
+                            className="btn small"
+                            disabled={strokes.length === 0}
+                            onClick={() =>
+                                void exportPng(strokes, `${fileName}.png`)
+                            }
+                        >
+                            Save PNG
+                        </button>
+                        <button
+                            type="button"
+                            className="btn small"
+                            disabled={strokes.length === 0}
+                            onClick={() =>
+                                exportPdf(strokes, `${fileName}.pdf`)
+                            }
+                        >
+                            Save PDF
+                        </button>
+                    </div>
                 </div>
-                <div className="tool-group">
-                    <button
-                        type="button"
-                        className="btn small"
-                        onClick={props.onUndo}
-                        disabled={mine.length === 0}
-                    >
-                        Undo
-                    </button>
-                    <button
-                        type="button"
-                        className="btn small"
-                        title="Removes only your own strokes"
-                        onClick={props.onClear}
-                        disabled={mine.length === 0}
-                    >
-                        Clear mine
-                    </button>
-                </div>
-                <div className="tool-group">
-                    <button
-                        type="button"
-                        className="btn small"
-                        disabled={strokes.length === 0}
-                        onClick={() =>
-                            void exportPng(strokes, `${fileName}.png`)
-                        }
-                    >
-                        Save PNG
-                    </button>
-                    <button
-                        type="button"
-                        className="btn small"
-                        disabled={strokes.length === 0}
-                        onClick={() => exportPdf(strokes, `${fileName}.pdf`)}
-                    >
-                        Save PDF
-                    </button>
-                </div>
-            </div>
+            )}
         </div>
     );
 }

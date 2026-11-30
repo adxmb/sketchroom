@@ -3,6 +3,7 @@ import {
     clientMessageSchema,
     type ClientMessage,
     type StrokeChunk,
+    type Team,
 } from "../../server/src/protocol";
 import { api } from "./api";
 import { initialRoomState, roomReducer } from "./roomState";
@@ -116,6 +117,8 @@ export function useRoom(code: string, name: string | null) {
         },
         sendCursor: (x: number, y: number) =>
             sendMessage({ type: "cursor", x, y }),
+        pickTeam: (team: Team) => sendMessage({ type: "pick_team", team }),
+        shuffleTeams: () => sendMessage({ type: "shuffle_teams" }),
         undo: () => {
             dispatch({ type: "local_undo" });
             sendMessage({ type: "undo_stroke" });

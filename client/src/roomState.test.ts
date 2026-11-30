@@ -563,3 +563,111 @@ describe("shared board", () => {
         expect(s).toMatchObject({ board: [], cursors: {} });
     });
 });
+
+describe("teams game", () => {
+    const players = [
+        { ...room.players[0]!, id: "p1", team: "A" as const },
+        {
+            ...room.players[0]!,
+            id: "p2",
+            name: "bob",
+            isHost: false,
+            colour: 1,
+            team: "B" as const,
+        },
+    ];
+    const teamsRoom = (
+        turn: number,
+        phase: "drawing" | "reveal" = "drawing",
+    ) => ({
+        ...room,
+        mode: "teams" as const,
+        players,
+        game: {
+            phase,
+            turn,
+            totalTurns: 4,
+            drawerId: null,
+            drawingTeam: "A" as const,
+            hint: "_____",
+            word: null,
+            msLeft: 1000,
+        },
+    });
+    const state = (r: typeof room | ReturnType<typeof teamsRoom>) =>
+        roomReducer(initialRoomState, {
+            type: "message",
+            message: { type: "room_state", room: r },
+        });
+
+    it("keeps the pointers of the drawing team during a turn", () => {
+        let s = roomReducer(state(teamsRoom(1)), {
+            type: "message",
+            message: { type: "cursor", playerId: "p2", x: 1, y: 2 },
+        });
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "room_state", room: teamsRoom(1) },
+        });
+        expect(s.cursors).toEqual({ p2: { x: 1, y: 2 } });
+    });
+
+    it("removes the pointers when the turn ends, and in the next turn", () => {
+        let s = roomReducer(state(teamsRoom(1)), {
+            type: "message",
+            message: { type: "cursor", playerId: "p2", x: 1, y: 2 },
+        });
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "room_state", room: teamsRoom(1, "reveal") },
+        });
+        expect(s.cursors).toEqual({});
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "cursor", playerId: "p2", x: 3, y: 4 },
+        });
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "room_state", room: teamsRoom(2) },
+        });
+        expect(s.cursors).toEqual({});
+    });
+
+    it("takes the empty board that the server sends at the start of a turn", () => {
+        let s = roomReducer(state(teamsRoom(1)), {
+            type: "message",
+            message: { type: "welcome", playerId: "p1" },
+        });
+        s = roomReducer(s, {
+            type: "local_board_chunk",
+            chunk: { id: 0, colour: 1, size: 1, points: [[1, 1]], done: true },
+        });
+        expect(s.board).toHaveLength(1);
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "board", strokes: [] },
+        });
+        expect(s.board).toEqual([]);
+    });
+
+    it("clears the board when the next turn starts", () => {
+        let s = roomReducer(state(teamsRoom(1)), {
+            type: "message",
+            message: { type: "welcome", playerId: "p1" },
+        });
+        s = roomReducer(s, {
+            type: "local_board_chunk",
+            chunk: { id: 0, colour: 1, size: 1, points: [[1, 1]], done: true },
+        });
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "room_state", room: teamsRoom(1, "reveal") },
+        });
+        expect(s.board).toHaveLength(1);
+        s = roomReducer(s, {
+            type: "message",
+            message: { type: "room_state", room: teamsRoom(2) },
+        });
+        expect(s.board).toEqual([]);
+    });
+});

@@ -125,17 +125,27 @@ export function roomReducer(state: RoomState, event: RoomEvent): RoomState {
                             .filter((p) => p.connected)
                             .map((p) => p.id),
                     );
-                    const cursors = Object.fromEntries(
-                        Object.entries(state.cursors).filter(([id]) =>
-                            here.has(id),
-                        ),
-                    );
+                    // In a teams game, the pointers go away when a turn ends, because the other team draws next
+                    const keep =
+                        m.room.mode !== "teams" ||
+                        (m.room.game?.phase === "drawing" && !!sameTurn);
+                    const cursors = keep
+                        ? Object.fromEntries(
+                              Object.entries(state.cursors).filter(([id]) =>
+                                  here.has(id),
+                              ),
+                          )
+                        : {};
                     return {
                         ...state,
                         status: "joined",
                         room: m.room,
                         error: null,
                         strokes: sameTurn ? state.strokes : [],
+                        board:
+                            m.room.mode === "teams" && !sameTurn
+                                ? []
+                                : state.board,
                         cursors,
                     };
                 }
