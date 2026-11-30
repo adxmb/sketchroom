@@ -1,6 +1,6 @@
 # Sketchroom
 
-A real-time multiplayer draw-and-guess game for 2 to 8 players. One player draws a secret word. The others type guesses in the chat. A fast guess scores more points.
+A real-time multiplayer drawing game for 2 to 8 players, with three modes: a draw-and-guess game (Compete), a team version of it (Teams), and a shared whiteboard (Collab).
 
 ![Two players in a game of Sketchroom](docs/img/demo.gif)
 
@@ -10,14 +10,16 @@ A real-time multiplayer draw-and-guess game for 2 to 8 players. One player draws
 
 ## Features
 
-- Rooms with a 5-character code and a link. Up to 8 players in a room.
-- Play as a guest, or register an account.
-- Live drawing: 7 colours (the last one is white and works as an eraser), 3 brush sizes, undo, and clear.
-- Guessing in the chat. A guess that is one letter away gets a private "close" notice.
-- Scores for guessers and for the drawer. A results screen at the end of the game.
-- Saved scores for accounts: a top-10 leaderboard and personal stats.
-- A player who reloads the page, or loses the connection, gets the same seat back (30 seconds).
-- Server-side game rules. The client cannot get the secret word.
+- Rooms with a 5-character code and a link. Up to 8 players in a room
+- Play as a guest, or register an account
+- Live drawing in Compete: 7 colours (the last one is white and works as an eraser), 3 brush sizes, undo, and clear
+- Guessing in the chat. A guess that is one letter away gets a private "close" notice
+- Scores for guessers and for the drawer. A results screen at the end of the game
+- Saved scores for accounts: a top-10 leaderboard and personal stats
+- A player who reloads the page, or loses the connection, gets the same seat back (30 seconds)
+- Server-side game rules. The client cannot get the secret word
+- Teams mode: two teams, a shared board for the drawing team, and a private team chat
+- Collab mode: many people draw on one board at the same time, with live cursors and PNG and PDF export
 
 ## Modes
 
@@ -31,7 +33,7 @@ On the shared board (Teams and Collab), every stroke has an owner. Many players 
 Undo removes your own last stroke. Clear removes all of your own strokes. Nobody can clear the whole board.
 You see the cursors and names of the other players. You can export the board as PNG or PDF in the browser.
 
-## How to play
+## How to play Compete
 
 1. Create a room and share the link or the 5-character code.
 2. The host starts the game when at least 2 players are in the room.
@@ -75,10 +77,11 @@ A turn ends at once when every guesser found the word.
 | Server    | Node 22, Fastify 5, `@fastify/websocket`, zod 4 for message checks |
 | Database  | Postgres 16 (`pg`), plain SQL migrations                           |
 | Passwords | Argon2 (`@node-rs/argon2`)                                         |
-| Client    | React 19, Vite 8, react-router 7. No UI or drawing library.        |
+| Client    | React 19, Vite 8, react-router 7. No UI or drawing library        |
 | Tests     | vitest 5, PGlite (Postgres in memory), real WebSocket clients      |
 | CI        | GitHub Actions: type checks, tests, builds, and a Docker build     |
-| Deploy    | One Docker image on Render (free plan). Neon Postgres (free plan). |
+| Deploy    | One Docker image on Render (free plan). Neon Postgres (free plan) |
+| PDF export | A small PDF writer in the client (`exportBoard.ts`). No PDF library |
 
 ## How it works
 
@@ -90,11 +93,13 @@ Browser (React)  ──HTTP──▶  Fastify  ──SQL──▶  Postgres
             RoomManager (rooms, games, scores in memory)
 ```
 
-- The server is the only authority. The client sends actions (a stroke, a guess). The server decides what happens and sends each player their own view of the room.
-- Game rules are pure functions (`rules.ts`, `canvas.ts`). They have no timers and no network code, so tests are fast.
-- Time is passed into the room manager. Tests move a fake clock.
-- The server sends `msLeft`, not clock times, so a wrong clock on a device does not matter.
-- The client and the server share one file, `protocol.ts`. It holds every message type and its zod check.
+- The server is the only authority. The client sends actions (a stroke, a guess). The server decides what happens and sends each player their own view of the room
+- Game rules are pure functions (`rules.ts`, `canvas.ts`). They have no timers and no network code, so tests are fast
+- Time is passed into the room manager. Tests move a fake clock
+- The server sends `msLeft`, not clock times, so a wrong clock on a device does not matter
+- The client and the server share one file, `protocol.ts`. It holds every message type and its zod check
+- On a shared board, each stroke has an owner. The rules for that are in `board.ts`, also pure functions. The client and the server use the same file
+- The server decides who can see the secret word (`gameView`) and who can draw (`canUseBoard`). The client only hides what it must not show
 
 More detail: [docs/design.md](docs/design.md).
 
@@ -137,9 +142,9 @@ cd server && npm run typecheck && npm test
 cd client && npm run typecheck && npm test
 ```
 
-There are about 324 automated tests. The server tests don't need Docker. They use PGlite, a Postgres that runs in memory. The tests cover game rules, the room manager, the REST routes, and full games over real WebSocket connections.
+There are about 380 automated tests. The server tests don't need Docker. They use PGlite, a Postgres that runs in memory. The tests cover game rules, the room manager, the REST routes, and full games over real WebSocket connections.
 
-Automated tests do not cover touch drawing.
+Automated tests do not cover touch drawing. The browser checks for Collab and Teams were done by hand.
 
 ## Deploy
 
@@ -171,8 +176,10 @@ The server stops at the start, with a clear message, if a setting is wrong.
 client/            React app (Vite)
   src/roomState.ts   one reducer for every server event
   src/useRoom.ts     the WebSocket hook, with automatic reconnect
-  src/components/    DrawingBoard, GameScreen, ChatBox, ...
+  src/components/    DrawingBoard, SharedBoard, GameScreen, TeamLobby, ChatBox, ...
+  src/exportBoard.ts PNG and PDF export of a shared board
 server/
+  src/board.ts       rules for owned strokes (shared with the client)
   src/protocol.ts    all message types and checks (shared with the client)
   src/game/          rooms, rules, gateway (WebSocket)
   src/canvas.ts      drawing rules and limits
@@ -186,12 +193,13 @@ render.yaml        Render service
 
 ## Known limits
 
-- Rooms live in memory. A restart or a sleep of the server ends all rooms.
-- A page reload clears the chat in that page. The server does not keep chat history.
-- A player who leaves in the middle of a game loses the score. A game that stops early (fewer than 2 players) is not saved.
-- Only accounts have saved scores. Guests do not.
-- A player who joins during a game can guess, but does not get a turn.
-- The free plan sleeps after 15 minutes. The first visit then takes about a minute.
+- Rooms live in memory. A restart or a sleep of the server ends all rooms
+- A page reload clears the chat in that page. The server does not keep chat history
+- A player who leaves in the middle of a game loses the score. A game that stops early (fewer than 2 players) is not saved
+- Only accounts have saved scores. Guests do not
+- A player who joins during a game can guess, but does not get a turn
+- The free plan sleeps after 15 minutes. The first visit then takes about a minute
+- In a Teams room, a player who joins during a game goes to the smaller team and plays at once
 
 ### Board limits
 
