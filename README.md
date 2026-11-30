@@ -19,6 +19,18 @@ A real-time multiplayer draw-and-guess game for 2 to 8 players. One player draws
 - A player who reloads the page, or loses the connection, gets the same seat back (30 seconds).
 - Server-side game rules. The client cannot get the secret word.
 
+## Modes
+
+| Mode    | Players | What it is                                                                                        |
+| ------- | ------- | ------------------------------------------------------------------------------------------------- |
+| Compete | 2 to 8  | One player draws a secret word. The others guess it. Scores are saved for accounts.               |
+| Teams   | 2 to 8  | Two teams. One team draws one secret word together. The other team guesses. The teams take turns. |
+| Collab  | 2 to 8  | A shared whiteboard. No score, no turns, no word.                                                 |
+
+On the shared board (Teams and Collab), every stroke has an owner. Many players can draw at the same time.
+Undo removes your own last stroke. Clear removes all of your own strokes. Nobody can clear the whole board.
+You see the cursors and names of the other players. You can export the board as PNG or PDF in the browser.
+
 ## How to play
 
 1. Create a room and share the link or the 5-character code.
@@ -34,6 +46,18 @@ A real-time multiplayer draw-and-guess game for 2 to 8 players. One player draws
 | Drawer  | `round(300 × guessersWhoFoundIt / guessers)`, so 0 to 300 |
 
 A turn ends at once when every guesser found the word.
+
+### Teams rules
+
+- Each player picks a team in the lobby. The host can press **Shuffle teams**.
+- The host can start when each team has at least 1 player.
+- In a turn, one team gets the secret word and draws on the shared board. The other team cannot draw. It can only watch and guess.
+- The drawing team has a private chat. The other team cannot read it.
+- The first right guess ends the turn. The guessing team scores points. The faster the guess, the more points.
+  The drawing team gets half of those points.
+- If the time runs out, nobody scores.
+- The board is empty at the start of each turn.
+- Teams games are not saved to the database. Only Compete games count for accounts.
 
 ## Screenshots
 
@@ -113,7 +137,7 @@ cd server && npm run typecheck && npm test
 cd client && npm run typecheck && npm test
 ```
 
-There are about 250 automated tests (216 in the server, 32 in the client). The server tests need no Docker. They use PGlite, a Postgres that runs in memory. The tests cover game rules, the room manager, the REST routes, and full games over real WebSocket connections.
+There are about 324 automated tests. The server tests don't need Docker. They use PGlite, a Postgres that runs in memory. The tests cover game rules, the room manager, the REST routes, and full games over real WebSocket connections.
 
 Automated tests do not cover touch drawing.
 
@@ -169,6 +193,15 @@ render.yaml        Render service
 - A player who joins during a game can guess, but does not get a turn.
 - The free plan sleeps after 15 minutes. The first visit then takes about a minute.
 
-## Roadmap
+### Board limits
 
-- **Mode C: a shared whiteboard.** Everyone draws together. The room already has a `collab` mode in its message checks. The screens and the rules are not built yet.
+| Limit                  | Value  |
+| ---------------------- | ------ |
+| Strokes on one board   | 800    |
+| Points on one board    | 40,000 |
+| Strokes for one player | 200    |
+| Points for one player  | 10,000 |
+| Points in one stroke   | 2,000  |
+
+A board lives in the memory of the server, and only while the room exists. A restart of the server removes all boards.
+Export a board (PNG or PDF) before you leave if you want to keep it.
