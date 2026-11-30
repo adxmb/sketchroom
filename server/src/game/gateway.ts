@@ -36,16 +36,17 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
     bad_message: "The message is not valid",
     room_not_found: "That room does not exist",
     room_full: "That room is full",
-    name_taken: "That name is in use in this room",
-    name_reserved:
-        "That name belongs to an account. Pick another name or log in",
-    name_required: "Pick a name to join",
+    name_taken: "Name currently in use, please choose another",
+    name_reserved: "Name currently in use, please choose another",
+    name_required: "Name required to join",
     already_joined: "You are already in a room",
     not_in_room: "Join a room first",
     not_host: "Only the host can start the game",
     not_enough_players: "A game needs at least 2 players",
     game_running: "A game is already running",
     not_drawer: "You cannot draw now",
+    wrong_mode: "This room does not work that way",
+    team_empty: "Each team needs at least one player",
     canvas_limit: "The drawing is too big",
     server_error: "The server had a problem. Try again",
     rate_limited: "You send messages too fast",
@@ -53,6 +54,9 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
 
 const CHAT_BURST = 5;
 const CHAT_WINDOW_MS = 5000;
+
+/** The server sends the cursor of a player at most this often */
+const CURSOR_MIN_MS = 40;
 
 /** A connection can fail this many joins. Then it is closed. This stops a script that guesses room codes */
 const MAX_JOIN_FAILURES = 10;
@@ -150,9 +154,16 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
         }
     }
 
+    /** A new turn of a teams game starts with an empty board. Tell the players */
+    function sendBoardResets() {
+        for (const code of rooms.takeBoardResets())
+            deliver(code, "all", { type: "board", strokes: [] });
+    }
+
     // Game timers. Rooms that changed get a new state. Games that ended are saved
     const ticker = setInterval(() => {
         for (const code of rooms.tick()) broadcast(code);
+        sendBoardResets();
         for (const game of rooms.takeFinished()) {
             saveGame(db, game).catch((err) => app.log.error(err));
         }
@@ -201,6 +212,7 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
             let windowStart = Date.now();
             let windowCount = 0;
             const chatTimes: number[] = [];
+            let lastCursorAt = 0;
 
             const send = (message: ServerMessage) => {
                 if (socket.readyState === socket.OPEN)
@@ -265,6 +277,26 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                                 ? "not_in_room"
                                 : result.error,
                         );
+                    broadcast(code);
+                    return sendBoardResets();
+                }
+
+                if (
+                    message.type === "pick_team" ||
+                    message.type === "shuffle_teams"
+                ) {
+                    if (!joined) return fail("not_in_room");
+                    const { code, playerId } = joined;
+                    const result =
+                        message.type === "pick_team"
+                            ? rooms.pickTeam(code, playerId, message.team)
+                            : rooms.shuffleTeams(code, playerId);
+                    if (!result.ok)
+                        return fail(
+                            result.error === "room_not_found"
+                                ? "not_in_room"
+                                : result.error,
+                        );
                     return broadcast(code);
                 }
 
@@ -298,6 +330,25 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                     return;
                 }
 
+                if (message.type === "cursor") {
+                    if (!joined) return fail("not_in_room");
+                    // Cursors are for shared boards only. A fast sender loses some of them. That is fine
+                    const now = Date.now();
+                    // In a teams room, only the drawing team has a cursor
+                    if (
+                        !rooms.canUseBoard(joined.code, joined.playerId) ||
+                        now - lastCursorAt < CURSOR_MIN_MS
+                    )
+                        return;
+                    lastCursorAt = now;
+                    return sendToOthers(joined.code, joined.playerId, {
+                        type: "cursor",
+                        playerId: joined.playerId,
+                        x: message.x,
+                        y: message.y,
+                    });
+                }
+
                 if (
                     message.type === "draw" ||
                     message.type === "undo_stroke" ||
@@ -305,6 +356,33 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                 ) {
                     if (!joined) return fail("not_in_room");
                     const { code, playerId } = joined;
+
+                    if (rooms.hasSharedBoard(code)) {
+                        if (message.type === "draw") {
+                            const result = rooms.boardDraw(
+                                code,
+                                playerId,
+                                message.stroke,
+                            );
+                            if (!result.ok) return fail(result.error);
+                            return sendToOthers(code, playerId, {
+                                type: "board_draw",
+                                owner: playerId,
+                                stroke: result.chunk,
+                            });
+                        }
+                        const changed =
+                            message.type === "undo_stroke"
+                                ? rooms.boardUndo(code, playerId)
+                                : rooms.boardClear(code, playerId);
+                        if (!changed) return fail("not_drawer");
+                        // Everyone gets the whole board, also the player who did it
+                        return deliver(code, "all", {
+                            type: "board",
+                            strokes: rooms.board(code),
+                        });
+                    }
+
                     if (message.type === "draw") {
                         const result = rooms.draw(
                             code,
@@ -384,6 +462,10 @@ export async function gateway(app: FastifyInstance, opts: GatewayOptions) {
                 broadcast(message.code);
                 const strokes = rooms.strokes(message.code);
                 if (strokes.length > 0) send({ type: "canvas", strokes });
+
+                // A player who joins a shared board gets the whole board
+                const board = rooms.board(message.code);
+                if (board.length > 0) send({ type: "board", strokes: board });
             }
 
             socket.on("message", (data, isBinary) => {

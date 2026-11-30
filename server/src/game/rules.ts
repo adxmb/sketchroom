@@ -7,6 +7,35 @@ export function buildOrder(playerIds: string[], rounds: number): string[] {
     return order;
 }
 
+/** Each team draws this many times. The teams take turns, A first */
+export function buildTeamOrder(rounds: number): ("A" | "B")[] {
+    const order: ("A" | "B")[] = [];
+    for (let round = 0; round < rounds; round++) order.push("A", "B");
+    return order;
+}
+
+/** The drawing team gets half of the points of the guessing team, so it also wants a clear drawing */
+export function drawingTeamScore(guessPoints: number): number {
+    return Math.round(guessPoints / 2);
+}
+
+/**
+ * Put players in two random teams of the same size. Team A gets the extra player if the number is odd.
+ * `random` gives a number from 0 up to, but not including, 1
+ */
+export function splitTeams(
+    ids: readonly string[],
+    random: () => number,
+): { A: string[]; B: string[] } {
+    const list = [...ids];
+    for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [list[i], list[j]] = [list[j]!, list[i]!];
+    }
+    const half = Math.ceil(list.length / 2);
+    return { A: list.slice(0, half), B: list.slice(half) };
+}
+
 /** what the guessers see. _ for each letter with spaces */
 export function maskWord(word: string): string {
     return word.replace(/[A-Za-z]/g, "_");

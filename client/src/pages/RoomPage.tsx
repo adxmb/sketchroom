@@ -4,11 +4,14 @@ import { roomCodeSchema } from "../../../server/src/protocol";
 import { NameForm, checkName } from "../components/NameForm";
 import { GameScreen } from "../components/GameScreen";
 import { PlayerList } from "../components/PlayerList";
+import { CollabScreen } from "../components/CollabScreen";
 import { loadGuestName, saveGuestName } from "../guestName";
 import { useRoom } from "../useRoom";
 import type { Session } from "../useSession";
 import { ChatBox } from "../components/ChatBox";
 import { ResultsCard } from "../components/ResultsCard";
+import { TeamGameScreen } from "../components/TeamGameScreen";
+import { TeamLobby } from "../components/TeamLobby";
 
 export function RoomPage({ session }: { session: Session }) {
     const { code = "" } = useParams();
@@ -74,6 +77,12 @@ function Lobby({
         drawSend,
         undo,
         clearCanvas,
+        boardLocal,
+        boardUndo,
+        boardClear,
+        sendCursor,
+        pickTeam,
+        shuffleTeams,
     } = useRoom(code, name);
     const [copied, setCopied] = useState(false);
 
@@ -166,7 +175,49 @@ function Lobby({
                 </p>
             )}
 
-            {room.game ? (
+            {room.mode === "collab" ? (
+                <CollabScreen
+                    room={room}
+                    state={state}
+                    actions={{
+                        onLocal: boardLocal,
+                        onSend: drawSend,
+                        onCursor: sendCursor,
+                        onUndo: boardUndo,
+                        onClear: boardClear,
+                        onChat: sendChat,
+                    }}
+                />
+            ) : room.mode === "teams" ? (
+                room.game ? (
+                    <TeamGameScreen
+                        room={room}
+                        game={room.game}
+                        myId={state.playerId}
+                        board={{
+                            strokes: state.board,
+                            cursors: state.cursors,
+                            onLocal: boardLocal,
+                            onSend: drawSend,
+                            onCursor: sendCursor,
+                            onUndo: boardUndo,
+                            onClear: boardClear,
+                        }}
+                        chat={state.chat}
+                        onChat={sendChat}
+                    />
+                ) : (
+                    <TeamLobby
+                        room={room}
+                        myId={state.playerId}
+                        chat={state.chat}
+                        onChat={sendChat}
+                        onPick={pickTeam}
+                        onShuffle={shuffleTeams}
+                        onStart={startGame}
+                    />
+                )
+            ) : room.game ? (
                 <GameScreen
                     room={room}
                     game={room.game}

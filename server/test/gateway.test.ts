@@ -112,7 +112,7 @@ async function connect(headers: Record<string, string> = {}): Promise<Client> {
 }
 
 async function newRoom(
-    mode: "compete" | "collab" = "compete",
+    mode: "compete" | "teams" | "collab" = "compete",
 ): Promise<string> {
     const res = await server!.app.inject({
         method: "POST",
@@ -612,6 +612,401 @@ describe("drawing", () => {
         await expect(cat.nextOfType("canvas")).rejects.toThrow(
             "No message came in time",
         );
+    });
+});
+
+describe("shared board (collab)", () => {
+    type BoardMessage = Extract<ServerMessage, { type: "board" }>;
+    const dot = (id: number, extra = {}) => ({
+        id,
+        colour: 2,
+        size: 1,
+        points: [[100, 50]],
+        ...extra,
+    });
+
+    /** Ann and Bob are in a collab room. Ann has seen both players */
+    async function twoInRoom() {
+        server = await start();
+        const code = await newRoom("collab");
+        const ann = await joinAsGuest(code, "ann");
+        const bob = await joinAsGuest(code, "bob");
+        for (;;)
+            if ((await ann.nextOfType("room_state")).room.players.length === 2)
+                break;
+        return { code, ann, bob };
+    }
+
+    it("gives each player a different colour in the room state", async () => {
+        const { code } = await twoInRoom();
+        const cat = await joinAsGuest(code, "cat");
+        const state = await cat.nextOfType("room_state");
+        expect(state.room.players.map((p) => p.colour)).toEqual([0, 1, 2]);
+    });
+
+    it("sends the strokes of each player to the others, with the owner", async () => {
+        const { ann, bob } = await twoInRoom();
+        const welcomeBob = await bob.nextOfType("welcome");
+        ann.send({
+            type: "draw",
+            stroke: dot(0, {
+                points: [
+                    [1, 2],
+                    [3, 4],
+                ],
+            }),
+        });
+        const m = await bob.nextOfType("board_draw");
+        expect(m.stroke).toMatchObject({
+            id: 0,
+            colour: 2,
+            points: [
+                [1, 2],
+                [3, 4],
+            ],
+        });
+        expect(m.owner).not.toBe(welcomeBob.playerId);
+        // Ann does not get her own stroke back
+        await expect(ann.nextOfType("board_draw")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("lets both players draw, and each one has the same stroke id", async () => {
+        const { ann, bob } = await twoInRoom();
+        ann.send({ type: "draw", stroke: dot(0, { done: true }) });
+        bob.send({ type: "draw", stroke: dot(0, { done: true }) });
+        await ann.nextOfType("board_draw");
+        await bob.nextOfType("board_draw");
+        ann.send({ type: "undo_stroke" });
+        const after = (await bob.nextOfType("board")) as BoardMessage;
+        // Only the stroke of Ann is gone
+        expect(after.strokes).toHaveLength(1);
+    });
+
+    it("sends the whole board to everyone, also the sender, after undo and clear", async () => {
+        const { ann, bob } = await twoInRoom();
+        ann.send({ type: "draw", stroke: dot(0, { done: true }) });
+        ann.send({ type: "draw", stroke: dot(1, { done: true }) });
+        bob.send({ type: "draw", stroke: dot(0, { done: true }) });
+        await ann.nextOfType("board_draw");
+        await bob.nextOfType("board_draw");
+        await bob.nextOfType("board_draw");
+        ann.send({ type: "undo_stroke" });
+        const a1 = (await ann.nextOfType("board")) as BoardMessage;
+        const b1 = (await bob.nextOfType("board")) as BoardMessage;
+        expect(a1.strokes).toHaveLength(2);
+        expect(b1.strokes).toEqual(a1.strokes);
+        ann.send({ type: "clear_canvas" });
+        const b2 = (await bob.nextOfType("board")) as BoardMessage;
+        expect(b2.strokes).toHaveLength(1);
+        expect(
+            ((await ann.nextOfType("board")) as BoardMessage).strokes,
+        ).toHaveLength(1);
+    });
+
+    it("gives the whole board to a player who joins later", async () => {
+        const { code, ann, bob } = await twoInRoom();
+        ann.send({
+            type: "draw",
+            stroke: dot(0, { points: [[7, 8]], done: true }),
+        });
+        await bob.nextOfType("board_draw");
+        const cat = await joinAsGuest(code, "cat");
+        const board = (await cat.nextOfType("board")) as BoardMessage;
+        expect(board.strokes).toMatchObject([
+            { id: 0, points: [[7, 8]], done: true },
+        ]);
+    });
+
+    it("does not send a board message to a player who joins an empty board", async () => {
+        const { code } = await twoInRoom();
+        const cat = await joinAsGuest(code, "cat");
+        await cat.nextOfType("room_state");
+        await expect(cat.nextOfType("board")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("sends the cursor to the others, with the id of the player", async () => {
+        const { ann, bob } = await twoInRoom();
+        // Ann is the first player in the list
+        const annId = (await bob.nextOfType("room_state")).room.players[0]!.id;
+        ann.send({ type: "cursor", x: 300, y: 200 });
+        expect(await bob.nextOfType("cursor")).toEqual({
+            type: "cursor",
+            playerId: annId,
+            x: 300,
+            y: 200,
+        });
+        await expect(ann.nextOfType("cursor")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("drops cursor messages that come too fast", async () => {
+        const { ann, bob } = await twoInRoom();
+        for (let i = 1; i <= 5; i++) ann.send({ type: "cursor", x: i, y: i });
+        const first = await bob.nextOfType("cursor");
+        expect(first.x).toBe(1);
+        await expect(bob.nextOfType("cursor")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("does not send cursors in a compete room", async () => {
+        server = await start();
+        const code = await newRoom("compete");
+        const ann = await joinAsGuest(code, "ann");
+        const bob = await joinAsGuest(code, "bob");
+        for (;;)
+            if ((await ann.nextOfType("room_state")).room.players.length === 2)
+                break;
+        ann.send({ type: "cursor", x: 1, y: 1 });
+        await expect(bob.nextOfType("cursor")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("needs a room first, and checks the cursor point", async () => {
+        server = await start();
+        const client = await connect();
+        client.send({ type: "cursor", x: 1, y: 1 });
+        expect((await client.nextOfType("error")).code).toBe("not_in_room");
+        client.send({ type: "cursor", x: 9999, y: 1 } as never);
+        expect((await client.nextOfType("error")).code).toBe("bad_message");
+    });
+
+    it("does not start a game in a collab room", async () => {
+        const { ann } = await twoInRoom();
+        ann.send({ type: "start_game" });
+        expect((await ann.nextOfType("error")).code).toBe("wrong_mode");
+    });
+
+    it("rejects a point outside the board", async () => {
+        const { ann } = await twoInRoom();
+        ann.send({ type: "draw", stroke: dot(0, { points: [[9999, 0]] }) });
+        expect((await ann.nextOfType("error")).code).toBe("bad_message");
+    });
+});
+
+describe("teams", () => {
+    type RoomMessage = Extract<ServerMessage, { type: "room_state" }>;
+
+    /** Wait for a room state that fits the test */
+    async function until(
+        client: Client,
+        test: (m: RoomMessage) => boolean,
+    ): Promise<RoomMessage> {
+        for (;;) {
+            const m = await client.nextOfType("room_state");
+            if (test(m)) return m;
+        }
+    }
+
+    /** Ann (host, team A), Bob (team B), Cat (team A) and Dan (team B) are in a teams room, in the lobby */
+    async function lobby(game: RoomManagerOptions = {}) {
+        server = await start({ tickMs: 10, game });
+        const code = await newRoom("teams");
+        const ann = await joinAsGuest(code, "ann");
+        const bob = await joinAsGuest(code, "bob");
+        const cat = await joinAsGuest(code, "cat");
+        const dan = await joinAsGuest(code, "dan");
+        const state = await until(dan, (m) => m.room.players.length === 4);
+        return { code, ann, bob, cat, dan, state };
+    }
+
+    /** The game runs. Team A draws first. `word` is the secret word */
+    async function started(game: RoomManagerOptions = {}) {
+        const t = await lobby(game);
+        t.ann.send({ type: "start_game" });
+        const state = await until(t.ann, (m) => !!m.room.game);
+        return { ...t, word: state.room.game!.word! };
+    }
+
+    it("puts players in teams as they join, and shows the team in the room state", async () => {
+        const { state } = await lobby();
+        expect(state.room.players.map((p) => p.team)).toEqual([
+            "A",
+            "B",
+            "A",
+            "B",
+        ]);
+    });
+
+    it("moves a player to another team and tells everyone", async () => {
+        const { ann, bob } = await lobby();
+        bob.send({ type: "pick_team", team: "A" });
+        const state = await until(ann, (m) => m.room.players[1]?.team === "A");
+        expect(state.room.players.map((p) => p.team)).toEqual([
+            "A",
+            "A",
+            "A",
+            "B",
+        ]);
+    });
+
+    it("shuffles the teams for the host only", async () => {
+        // With these random numbers, the shuffle gives B, A, A, B. This is not the order of the joins
+        const { ann, bob } = await lobby({ random: () => 0 });
+        bob.send({ type: "shuffle_teams" });
+        expect((await bob.nextOfType("error")).code).toBe("not_host");
+        ann.send({ type: "shuffle_teams" });
+        const state = await until(ann, (m) => m.room.players[0]?.team === "B");
+        const teams = state.room.players.map((p) => p.team);
+        expect(teams.filter((t) => t === "A")).toHaveLength(2);
+        expect(teams.filter((t) => t === "B")).toHaveLength(2);
+    });
+
+    it("rejects a team that does not exist", async () => {
+        const { bob } = await lobby();
+        bob.send({ type: "pick_team", team: "C" });
+        expect((await bob.nextOfType("error")).code).toBe("bad_message");
+    });
+
+    it("does not let a player pick a team in a compete room", async () => {
+        server = await start();
+        const code = await newRoom("compete");
+        const ann = await joinAsGuest(code, "ann");
+        await ann.nextOfType("room_state");
+        ann.send({ type: "pick_team", team: "B" });
+        expect((await ann.nextOfType("error")).code).toBe("wrong_mode");
+    });
+
+    it("needs a room first", async () => {
+        server = await start();
+        const client = await connect();
+        client.send({ type: "pick_team", team: "A" });
+        expect((await client.nextOfType("error")).code).toBe("not_in_room");
+        client.send({ type: "shuffle_teams" });
+        expect((await client.nextOfType("error")).code).toBe("not_in_room");
+    });
+
+    it("does not start with a team that has no players", async () => {
+        server = await start();
+        const code = await newRoom("teams");
+        const ann = await joinAsGuest(code, "ann");
+        await ann.nextOfType("room_state");
+        ann.send({ type: "start_game" });
+        expect((await ann.nextOfType("error")).code).toBe("team_empty");
+    });
+
+    it("starts a game, gives the word to the drawing team only, and empties the board", async () => {
+        const { ann, bob, cat } = await lobby();
+        ann.send({ type: "start_game" });
+        const a = await until(ann, (m) => !!m.room.game);
+        const c = await until(cat, (m) => !!m.room.game);
+        const b = await until(bob, (m) => !!m.room.game);
+        expect(a.room.game).toMatchObject({
+            drawingTeam: "A",
+            drawerId: null,
+            turn: 1,
+            totalTurns: 4,
+        });
+        expect(a.room.game!.word).toBeTruthy();
+        expect(c.room.game!.word).toBe(a.room.game!.word);
+        expect(b.room.game!.word).toBeNull();
+        expect(JSON.stringify(b)).not.toContain(a.room.game!.word!);
+        expect((await bob.nextOfType("board")).strokes).toEqual([]);
+    });
+
+    it("sends the strokes of the drawing team to everyone, and refuses the guessing team", async () => {
+        const { ann, bob, cat } = await started();
+        await cat.nextOfType("board");
+        const dot = { id: 0, colour: 1, size: 1, points: [[5, 6]], done: true };
+        ann.send({ type: "draw", stroke: dot });
+        expect((await bob.nextOfType("board_draw")).stroke).toMatchObject({
+            points: [[5, 6]],
+        });
+        expect((await cat.nextOfType("board_draw")).stroke).toMatchObject({
+            points: [[5, 6]],
+        });
+        bob.send({ type: "draw", stroke: dot });
+        expect((await bob.nextOfType("error")).code).toBe("not_drawer");
+        bob.send({ type: "undo_stroke" });
+        expect((await bob.nextOfType("error")).code).toBe("not_drawer");
+    });
+
+    it("shows the cursors of the drawing team and not of the guessing team", async () => {
+        const { ann, bob, dan } = await started();
+        ann.send({ type: "cursor", x: 10, y: 20 });
+        expect(await bob.nextOfType("cursor")).toMatchObject({ x: 10, y: 20 });
+        expect(await dan.nextOfType("cursor")).toMatchObject({ x: 10, y: 20 });
+        bob.send({ type: "cursor", x: 99, y: 99 });
+        await expect(dan.nextOfType("cursor")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("scores a right guess for the teams, and does not send the word", async () => {
+        const { ann, bob, word } = await started();
+        bob.send({ type: "chat", text: word });
+        const chat = await ann.nextOfType("chat");
+        expect(chat.message).toMatchObject({
+            kind: "guessed",
+            name: "bob",
+            text: "",
+        });
+        const state = await until(ann, (m) => m.room.game?.phase === "reveal");
+        expect(state.room.teamScores!.B).toBeGreaterThanOrEqual(100);
+        expect(state.room.teamScores!.A).toBe(
+            Math.round(state.room.teamScores!.B / 2),
+        );
+        expect(state.room.game!.word).toBe(word);
+    });
+
+    it("keeps the talk of the drawing team private", async () => {
+        const { ann, bob, cat, word } = await started();
+        ann.send({ type: "chat", text: `it is ${word}` });
+        expect((await cat.nextOfType("chat")).message).toMatchObject({
+            knowsWord: true,
+        });
+        expect((await ann.nextOfType("chat")).message.knowsWord).toBe(true);
+        await expect(bob.nextOfType("chat")).rejects.toThrow(
+            "No message came in time",
+        );
+    });
+
+    it("goes to the next team and sends an empty board when the time ends", async () => {
+        const { ann, bob } = await started({ drawMs: 80, revealMs: 40 });
+        const state = await until(bob, (m) => m.room.game?.turn === 2);
+        expect(state.room.game).toMatchObject({ drawingTeam: "B" });
+        expect(state.room.game!.word).toBeTruthy();
+        expect((await ann.nextOfType("board")).strokes).toEqual([]);
+        // Now the other team draws
+        ann.send({
+            type: "draw",
+            stroke: { id: 0, colour: 1, size: 1, points: [[1, 1]] },
+        });
+        expect((await ann.nextOfType("error")).code).toBe("not_drawer");
+    });
+
+    it("ends the game with team results, and saves nothing", async () => {
+        const { ann } = await started({ drawMs: 40, revealMs: 20, rounds: 1 });
+        const state = await until(ann, (m) => !m.room.game && !!m.room.results);
+        expect(state.room.results!.teams).toHaveLength(2);
+        expect(state.room.results!.teams!.map((t) => t.rank)).toEqual([1, 1]);
+        const games = await server!.db.query(
+            "SELECT count(*)::int AS n FROM games",
+        );
+        expect(games.rows[0]!.n).toBe(0);
+    });
+
+    it("gives a player who joins late the board and a team, and the word if the team draws", async () => {
+        const { ann, code } = await started();
+        ann.send({
+            type: "draw",
+            stroke: { id: 0, colour: 1, size: 1, points: [[7, 8]], done: true },
+        });
+        await new Promise((r) => setTimeout(r, 100));
+        const eve = await joinAsGuest(code, "eve");
+        const state = await until(eve, (m) => !!m.room.game);
+        expect((await eve.nextOfType("board")).strokes).toHaveLength(1);
+        // The teams were 2 and 2, so Eve is in team A. Team A draws now, so Eve sees the word
+        expect(state.room.players.find((p) => p.name === "eve")!.team).toBe(
+            "A",
+        );
+        expect(state.room.game!.word).toBeTruthy();
     });
 });
 

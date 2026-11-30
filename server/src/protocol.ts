@@ -32,8 +32,13 @@ export const chatTextSchema = z
         "Text has characted that are not allowed",
     );
 
-export const modeSchema = z.enum(["compete", "collab"]);
+export const modeSchema = z.enum(["compete", "teams", "collab"]);
 export type Mode = z.infer<typeof modeSchema>;
+
+/** The two teams of a teams room */
+export const TEAMS = ["A", "B"] as const;
+export const teamSchema = z.enum(TEAMS);
+export type Team = z.infer<typeof teamSchema>;
 
 export const createRoomSchema = z.object({ mode: modeSchema });
 
@@ -87,6 +92,21 @@ export interface Stroke {
     done: boolean;
 }
 
+export interface OwnedStroke extends Stroke {
+    owner: string;
+}
+
+export const PLAYER_COLOURS = [
+    "#e11d48",
+    "#2563eb",
+    "#16a34a",
+    "#d97706",
+    "#7c3aed",
+    "#0891b2",
+    "#db2777",
+    "#4d7c0f",
+] as const;
+
 // ------- Client to server --------
 
 export const clientMessageSchema = z.discriminatedUnion("type", [
@@ -97,9 +117,16 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     }),
     z.object({ type: z.literal("leave_room") }),
     z.object({ type: z.literal("start_game") }),
+    z.object({ type: z.literal("pick_team"), team: teamSchema }),
+    z.object({ type: z.literal("shuffle_teams") }),
     z.object({ type: z.literal("draw"), stroke: strokeChunkSchema }),
     z.object({ type: z.literal("undo_stroke") }),
     z.object({ type: z.literal("clear_canvas") }),
+    z.object({
+        type: z.literal("cursor"),
+        x: z.number().int().min(0).max(CANVAS_WIDTH),
+        y: z.number().int().min(0).max(CANVAS_HEIGHT),
+    }),
     z.object({ type: z.literal("chat"), text: chatTextSchema }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -114,6 +141,8 @@ export interface PlayerView {
     score: number;
     guessed: boolean;
     connected: boolean;
+    colour: number;
+    team?: Team;
 }
 
 export interface ChatMessage {
@@ -126,13 +155,15 @@ export interface ChatMessage {
 
 export interface ResultsView {
     players: { name: string; score: number; rank: number; isGuest: boolean }[];
+    teams?: { team: Team; score: number; rank: number; players: string[] }[];
 }
 
 export interface GameView {
     phase: "drawing" | "reveal";
     turn: number;
     totalTurns: number;
-    drawerId: string;
+    drawerId: string | null;
+    drawingTeam?: Team;
     hint: string;
     word: string | null;
     msLeft: number;
@@ -145,6 +176,7 @@ export interface RoomView {
     // Null while in lobby
     game: GameView | null;
     results: ResultsView | null;
+    teamScores?: Record<Team, number>;
 }
 
 export type ErrorCode =
@@ -160,6 +192,8 @@ export type ErrorCode =
     | "not_enough_players"
     | "game_running"
     | "not_drawer"
+    | "wrong_mode"
+    | "team_empty"
     | "canvas_limit"
     | "server_error"
     | "rate_limited";
@@ -169,6 +203,9 @@ export type ServerMessage =
     | { type: "room_state"; room: RoomView }
     | { type: "draw"; stroke: StrokeChunk }
     | { type: "canvas"; strokes: Stroke[] }
+    | { type: "board_draw"; owner: string; stroke: StrokeChunk }
+    | { type: "board"; strokes: OwnedStroke[] }
+    | { type: "cursor"; playerId: string; x: number; y: number }
     | { type: "left" }
     | { type: "chat"; message: ChatMessage }
     | { type: "error"; code: ErrorCode; message: string };

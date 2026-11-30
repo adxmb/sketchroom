@@ -141,6 +141,90 @@ Room cleanup: a room that no one ever joined is removed after 10 minutes. A room
 - A turn ends at once when all connected guessers found the word.
 - The final ranking is a competition ranking: 1, 1, 3 for equal scores. Players with equal scores sort by name.
 
+## Shared board
+
+### Owned strokes
+
+On a shared board, many players write at the same time. So the server keeps each stroke with its owner.
+A stroke is found by the pair `(owner, id)`. Each player has their own counter of ids that only goes up.
+Two players can use the same id without a problem, because the owner is different.
+
+A new stroke from a player closes the open stroke of that player.
+Undo and clear are rules about the owner. They never touch the strokes of other players.
+This is why two players cannot undo the work of each other, and why a conflict is not possible.
+
+The rules are in `server/src/board.ts` as pure functions: `applyOwned`, `undoOwned`, `clearOwned`.
+The client imports the same file. The client shows your own strokes at once, and the server only checks them.
+Both sides use the same code, so they cannot disagree.
+
+### Messages
+
+| Message                       | From   | Meaning                                                                                                 |
+| ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `draw`                        | client | A piece of a stroke. The server sends it to the others as `board_draw` with the owner.                  |
+| `undo_stroke`, `clear_canvas` | client | Remove my last stroke, or all my strokes. The server answers with a whole `board` message to everyone.  |
+| `board`                       | server | The whole board. Sent after undo, after clear, at a turn start (empty), and to a player who joins late. |
+| `cursor`                      | both   | The position of a pointer.                                                                              |
+
+A whole `board` message goes to the sender too. This is on purpose. The sender may have a stroke in flight,
+and the message puts the board back in the right state.
+Known limit: if a player undoes while a stroke is in flight, the screen can flash for a moment.
+
+### Cursors
+
+The client sends a cursor at most every 50 ms. The server drops cursors that come faster than every 40 ms for one connection.
+It sends a cursor only to the other players, and only if that player can use the board.
+A lost cursor does not matter, because the next one replaces it. A cursor stays at its last place while the player does nothing.
+
+### Export
+
+The browser makes the files. The server is not used.
+
+- PNG: the strokes are drawn on a hidden 1600x1200 canvas (scale 2) and saved.
+- PDF: `buildPdf` writes the file by hand, as vectors, on one page of 800x600. It uses only ASCII, a cross-reference table with
+  byte offsets, and the stream length. A test checks the offsets and the length, so a reader can open the file.
+
+## Teams
+
+### Data
+
+A game has a `kind`: `solo` or `teams`. In a teams game, `order` holds team names (`A`, `B`) and `scores` is keyed by team.
+Each player has a `team`. The turn order is A, B, A, B for 2 rounds. `buildTeamOrder` makes it.
+Shuffle splits the players with Fisher-Yates and gives the extra player to team A.
+
+### Who can see the word
+
+`gameView()` in `rooms.ts` is the only place that decides this. In a teams game the player sees the word when
+the player's team is the drawing team, or when the phase is the reveal. For all others the server sends `word: null`.
+The page of a guesser never has the word. A test in the browser checks that the word is not in the page.
+
+### Who can draw
+
+`canUseBoard`: in Collab every player in the room. In Teams only the drawing team, only in the drawing phase.
+The server checks it for each stroke and each cursor. The client uses the same rule to hide the tools, but the server decides.
+
+### Chat
+
+In the drawing phase, the chat of the drawing team goes only to that team (`knowsWord: true`).
+A message from the other team is a guess. A right guess is not sent as text, so the word stays secret.
+
+### Scores
+
+A right guess gives points to the guessing team (by the time left) and half of them to the drawing team.
+A turn that ends by the clock gives nothing. Each player's `score` equals the score of the team.
+Both teams with the same score are both rank 1, and the screen shows "It is a draw!".
+
+### When a player leaves
+
+A team without players cannot play. The game stops and does not count.
+Known limit: a team can have no connected drawers. Then the turn ends by the clock. After 30 seconds, the player is removed,
+and the game stops if the team is empty.
+
+### Why Teams games are not saved
+
+The tables for stats are for one player against others. A team score is a different thing.
+A change to the schema was not worth it for this feature. This can be added later.
+
 ## Reconnecting
 
 Problem: a page reload or a short loss of the network must not throw a player out of a game.
