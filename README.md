@@ -2,7 +2,10 @@
 
 A real-time multiplayer drawing game for 2 to 8 players, with three modes: a draw-and-guess game (Compete), a team version of it (Teams), and a shared whiteboard (Collab).
 
-![Two players in a game of Sketchroom](docs/img/demo.gif)
+<p align="center">
+  <img src="docs/img/demo.gif" alt="Two players in a game of Sketchroom" width="450">
+</p>
+
 
 **Live site:** https://sketchroom-o978.onrender.com/
 
